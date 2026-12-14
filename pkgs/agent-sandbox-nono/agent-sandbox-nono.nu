@@ -21,7 +21,7 @@ use ./sandbox.nu *
     agent-sandbox-nono claude
 }
 @example "Preview the OpenCode profile with only the default and plugin domains" {
-    AGENT_SANDBOX_NONO_DRY_RUN=1 agent-sandbox-nono --allowed-domains '' llm-stack
+    agent-sandbox-nono --dry-run --allowed-domains '' llm-stack
 }
 @example "Allow two domains and forward the agent's version flag" {
     agent-sandbox-nono --allowed-domains 'docs.example.org,api.example.org' -- opencode --version
@@ -36,6 +36,7 @@ use ./sandbox.nu *
     agent-sandbox-nono --gateway-host localhost --gateway-port 8080 opencode run "Summarize this project"
 }
 export def main [
+    --dry-run                     # Print the profile and command without launching.
     --allowed-domains: ListFlag   # Extra domains. Use [] for defaults only.
     --allow-write: ListFlag = []  # Additional writable paths.
     --deny-read: ListFlag = []    # Paths to deny.
@@ -79,7 +80,7 @@ export def main [
             "nono" "run" "-s" "--no-diagnostics" "--allow-cwd"
             "--profile" $profile "--" $cmd ...$args
         ]
-        if ($env.AGENT_SANDBOX_NONO_DRY_RUN? | default "") != "" {
+        if $dry_run or ($env.AGENT_SANDBOX_NONO_DRY_RUN? | default "") != "" {
             print -e $"would run: ($launch | str join ' ')"
             $json
         } else {

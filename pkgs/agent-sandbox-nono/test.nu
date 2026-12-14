@@ -198,7 +198,7 @@ def test-cleanup [
     mkdir $tmp
     let sibling = $tmp | path join agent-sandbox-nono.other
     "other launch" | save $sibling
-    dry-run llm-stack | ignore
+    let preview = dry-run llm-stack
     assert ($sibling | path exists) "dry run removed another profile"
     assert equal (ls -a $tmp | get name) [$sibling]
 
@@ -214,6 +214,7 @@ def --wrapped main [...args] {
     ^chmod 700 $stub
     $env.PATH = $env.PATH | prepend $root
     $env.AGENT_SANDBOX_NONO_DRY_RUN = ""
+    assert equal (dry-run llm-stack ['--dry-run']) $preview
     [
         [status editor visual expected_editor expected_visual];
         [0 "/bin/hx -v" "vim -R" "/bin/hx --log /dev/null -v" "vim -n -i NONE -R"]
