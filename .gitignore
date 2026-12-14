@@ -1,0 +1,7 @@
+result
+.agent-stacks/
+.direnv
+.claude
+opencode.jsonc
+target/
+.superpowers/
