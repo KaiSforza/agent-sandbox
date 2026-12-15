@@ -5,7 +5,7 @@
     flake-parts.url = "github:hercules-ci/flake-parts";
   };
 
-  outputs = inputs@{ flake-parts, nixpkgs, agent-pkgs, ... }:
+  outputs = inputs@{ flake-parts, ... }:
     flake-parts.lib.mkFlake { inherit inputs; } {
       systems = [
         "x86_64-linux"
@@ -13,34 +13,36 @@
         "aarch64-darwin"
       ];
 
-      perSystem = { system, pkgs, self', inputs', ... }:
+      # flake-parts does not project system-specific libraries by default.
+      perInput = system: input: {
+        lib = input.lib.${system} or { };
+      };
+
+      perSystem = { pkgs, inputs', ... }:
         let
           inherit (pkgs) lib;
-          agent-pkgs-lib = agent-pkgs.lib.${system};
           writeNuBin = pkgs.callPackage ./pkgs/write-nu-bin { };
           agent-sandbox-nono =
             pkgs.callPackage ./pkgs/agent-sandbox-nono {
               inherit writeNuBin;
               inherit (inputs'.agent-pkgs.packages) nono;
             };
-          llm-stack =
-            agent-pkgs-lib.mkAgentStack {
-              name = "llm-stack";
-              harness = inputs'.agent-pkgs.packages.opencode2;
-              plugins = with inputs'.agent-pkgs.packages; [
-                agent-plugin-caveman
-                agent-plugin-superpowers
-              ];
-            };
-          llm-sandbox = writeNuBin "llm-sandbox" ''
-            def --wrapped main [...args: string] {
-              if ($env.LLM_AGENT_STACK_BIN? | is-empty) {
-                $env.AGENT_SANDBOX_NONO_AGENTS = $env.AGENT_SANDBOX_NONO_AGENTS? | default --empty "opencode,claude"
-              }
-              let stack = $env.LLM_AGENT_STACK_BIN? | default --empty "${lib.getExe llm-stack}"
-              exec "${lib.getExe agent-sandbox-nono}" $stack ...$args
-            }
-          '';
+          mkAgentSandbox = pkgs.callPackage ./lib/mk-agent-sandbox.nix {
+            inherit (inputs'.agent-pkgs.lib) mkAgentStack;
+            inherit writeNuBin agent-sandbox-nono;
+          };
+          llm-stack = mkAgentSandbox {
+            name = "llm-stack";
+            harness = inputs'.agent-pkgs.packages.opencode2;
+            plugins = with inputs'.agent-pkgs.packages; [
+              agent-plugin-caveman
+              agent-plugin-superpowers
+            ];
+          };
+          llm-sandbox = mkAgentSandbox {
+            name = "llm-sandbox";
+            stack = llm-stack.unwrapped;
+          };
           mcpServers =
             let
               # Requires an added optional dependency
@@ -68,6 +70,7 @@
             };
         in
         {
+          legacyPackages.mkAgentSandbox = mkAgentSandbox;
           packages = {
             default = llm-sandbox;
             inherit

@@ -64,6 +64,24 @@ In `pkgs.mkShell`, set `AGENT_SANDBOX_NONO_AGENTS = "goose,codex";`.
 The `llm-sandbox` wrapper defaults to `opencode,claude` for `llm-stack`.
 Set `LLM_AGENT_STACK_BIN` to use another executable and its detected profiles.
 
+## Build a Sandbox in Nix
+
+With this flake as an input named `agent-sandbox`, use `mkAgentSandbox` inside
+`perSystem` to build a sandboxed stack:
+
+```nix
+packages.review = inputs'.agent-sandbox.legacyPackages.mkAgentSandbox {
+  name = "review";
+  harness = inputs'.agent-pkgs.packages.opencode2;
+  agents = [ "opencode" ]; # Optional: override the harness defaults.
+};
+```
+
+The helper forwards `harness`, `plugins` and other stack options to `mkAgentStack`.
+To wrap an existing package instead, pass `stack = myStack;` alongside `name`.
+Both `llm-stack` and `llm-sandbox` wrap the same underlying stack, available as
+`llm-stack.unwrapped`.
+
 ## Inspect and Adjust Permissions
 
 `--dry-run` writes profile JSON to stdout and the proposed command to stderr.
