@@ -116,6 +116,20 @@ Supply the gateway host and port together. Local gateways open the specified
 port. Add `--gateway-loopback` for a custom loopback hostname. Configure the
 agent itself to use the gateway.
 
+## OpenCode Terminal
+
+The bundled stack defaults `OPENCODE_PTY_BIN` to the standalone `opencode-pty`
+package. Set it to another executable to override it. For an external OpenCode:
+
+```nu
+let pty = nix build '.#opencode-pty' --no-link --print-out-paths | str trim
+$env.OPENCODE_PTY_BIN = $pty | path join bin opencode-pty
+agent-sandbox-nono opencode2
+```
+
+The stack uses OpenCode from nixpkgs. Nix reads the daemon version and SHA-512
+hash from that release's `bun.lock` and patches the executable on Linux.
+
 ## Tests
 
 Run `nu -n pkgs/agent-sandbox-nono/test.nu` from the repository root.
