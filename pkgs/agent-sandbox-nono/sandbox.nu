@@ -173,53 +173,21 @@ export def sandbox-editor [
     }
 }
 
-# Expand once so mkdir and nono use the same paths without resolving symlinks.
-@example "List the directories needed by Claude Code" {
-    data-dirs claude
-}
-export def data-dirs [
-    kind: string # claude or opencode
-]: nothing -> list<string> {
-    mut dirs = [
-        '~/.claude'
-        '~/.local/state/claude/locks'
-        '~/.cache/claude'
-    ]
-    if $kind == "opencode" {
-        $dirs ++= [
-            '~/.config/opencode'
-            '~/.local/share/opencode'
-            '~/.cache/opencode'
-            '~/.local/state/opencode'
-        ]
-    }
-    $dirs | path expand --no-symlink
-}
-
 # Combine agent paths and platform exceptions with user-supplied access rules.
-@example "Inspect writable paths with an additional output directory" {
-    build-filesystem (data-dirs claude) /tmp/claude-1000 claude ["/work/output"] [] | get allow
-}
 export def build-filesystem [
-    dirs: list<string> # Writable directories returned by data-dirs.
+    agent: record      # Combined profile returned by agent-profile.
     tmp: path          # Private directory shared by this user's launches.
-    kind: string       # Selects additional configuration files for OpenCode.
     allow_write: list<string> # Extra writable paths.
     deny_read: list<string>   # Paths excluded from read access.
 ]: nothing -> record {
-    let keychains = {path: ('~/Library/Keychains' | path expand --no-symlink), when: "macos"}
-    mut files = ['~/.claude.json' '~/.claude.json.lock' '~/.claude.lock']
-    if $kind == "opencode" {
-        $files ++= [
-            '~/.config/opencode/opencode.json'
-            '~/.config/opencode/opencode.jsonc'
-        ]
-    }
+    let keychains = if 'claude' in $agent.names {
+        [{path: ('~/Library/Keychains' | path expand --no-symlink), when: "macos"}]
+    } else { [] }
     let fs = {
-        allow: ($dirs ++ [$tmp $keychains] ++ $allow_write)
+        allow: ($agent.dirs ++ [$tmp] ++ $keychains ++ $allow_write | uniq)
         read: ["/nix/store"]
-        allow_file: ($files | path expand --no-symlink)
-        bypass_protection: [$keychains]
+        allow_file: $agent.files
+        bypass_protection: $keychains
     }
     if ($deny_read | is-empty) { $fs } else { $fs | insert deny $deny_read }
 }
@@ -229,19 +197,18 @@ export def build-filesystem [
     build-network null [] (normalize-gateway localhost 8080 false)
 } --result {block: false, open_port: [8080]}
 @example "Include a plugin host alongside the built-in domains" {
-    build-network [] ["docs.example.org"] {} | get allow_domain
-} --result ["api.anthropic.com" "platform.claude.com" "docs.example.org"]
+    build-network [] ["api.anthropic.com" "docs.example.org"] {} | get allow_domain
+} --result ["api.anthropic.com" "docs.example.org"]
 export def build-network [
     allowed_domains: oneof<list<string>, nothing> # Extra domains, or null to omit the list.
-    hosts: list<string> # MCP hosts to include when filtering domains.
+    hosts: list<string> # Agent and MCP hosts to include when filtering domains.
     gateway: record     # Normalized gateway or {}.
 ]: nothing -> record {
     mut network = {block: false}
     # An explicit empty list still enables the built-in domain allowlist.
     if $allowed_domains != null {
-        let defaults = ["api.anthropic.com" "platform.claude.com"]
         let extra = if $gateway.loopback? == false { [$gateway.host] } else { [] }
-        $network.allow_domain = ($defaults ++ $hosts ++ $allowed_domains ++ $extra | uniq)
+        $network.allow_domain = ($hosts ++ $allowed_domains ++ $extra | uniq)
     }
     if $gateway.loopback? == true {
         $network.open_port = [$gateway.port]
@@ -250,15 +217,12 @@ export def build-network [
 }
 
 # Assemble the nono profile without writing it to disk.
-@example "Inspect the browser origins allowed for OpenCode" {
-    build-profile opencode {} {block: false} | get open_urls.allow_origins
-}
 export def build-profile [
-    kind: string       # Selects runtime groups and URL origins.
+    agent: record      # Combined profile returned by agent-profile.
     filesystem: record # File access rules from build-filesystem.
     network: record    # Domain and port rules from build-network.
 ]: nothing -> record {
-    mut groups = [
+    let groups = [
         {name: "user_caches_macos", when: "macos"}
         "node_runtime"
         "rust_runtime"
@@ -268,41 +232,32 @@ export def build-profile [
         "git_config"
         "unlink_protection"
     ]
-    mut open_origins = [
-        "https://claude.ai"
-        "https://claude.com"
-        "https://api.anthropic.com"
-        "https://platform.claude.com"
-    ]
-    if $kind == "opencode" {
-        $open_origins ++= ["https://opencode.ai"]
-    } else {
-        $groups ++= [{name: "claude_code_macos", when: "macos"}]
-    }
-
+    let name = $agent.names | str join '-'
     {
         meta: {
-            name: "agent-stacks-claude"
-            description: "Claude Code under agent-stacks"
+            name: $"agent-stacks-($name)"
+            description: $"($name) under agent-stacks"
         }
         extends: "default"
-        groups: {include: $groups}
+        groups: {include: ($groups ++ $agent.groups)}
         security: {signal_mode: "isolated", capability_elevation: false}
         filesystem: $filesystem
         network: $network
         workdir: {access: "readwrite"}
-        open_urls: {allow_origins: $open_origins, allow_localhost: true}
+        open_urls: {allow_origins: $agent.origins, allow_localhost: true}
         allow_launch_services: true
     }
 }
 
-# Create or reuse the user's private claude-<uid> directory with mode 0700.
+# Create or reuse the user's private temporary directory with mode 0700.
 @example "Prepare the agent directory under a custom temporary base" {
-    CLAUDE_CODE_TMPDIR=/tmp/agents prepare-tmpdir
+    CLAUDE_CODE_TMPDIR=/tmp/agents prepare-tmpdir --claude
 }
-export def prepare-tmpdir []: nothing -> string {
-    let base = $env.CLAUDE_CODE_TMPDIR? | default "/tmp"
-    let tmp = $base | path join $"claude-(^id -u | str trim)"
+export def prepare-tmpdir [--claude]: nothing -> string {
+    let variable = if $claude { 'CLAUDE_CODE_TMPDIR' } else { 'TMPDIR' }
+    let base = $env | get -o $variable | default --empty "/tmp"
+    let prefix = if $claude { 'claude' } else { 'agent-sandbox' }
+    let tmp = $base | path join $"($prefix)-(^id -u | str trim)"
     mkdir $tmp
     # path type reports symlinks separately, even when they point at directories.
     let kind = $tmp | path type
@@ -312,9 +267,9 @@ export def prepare-tmpdir []: nothing -> string {
         }
         error make {
             msg: "Cannot use the sandbox temporary directory"
-            src: {name: "CLAUDE_CODE_TMPDIR (resolved path)", text: $tmp}
+            src: {name: ($variable + " (resolved path)"), text: $tmp}
             labels: [{text: $reason, span: {start: 0, end: ($tmp | into binary | bytes length)}}]
-            help: "Set CLAUDE_CODE_TMPDIR to a directory you own."
+            help: $"Set ($variable) to a directory you own."
         }
     }
     ^chmod 700 $tmp

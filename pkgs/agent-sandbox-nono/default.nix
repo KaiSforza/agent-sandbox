@@ -5,6 +5,7 @@ let
     root = ./.;
     fileset = lib.fileset.unions [
       ./agent-sandbox-nono.nu
+      ./agents.nu
       ./sandbox.nu
       ./ip.nu
     ];

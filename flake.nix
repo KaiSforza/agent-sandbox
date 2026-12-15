@@ -34,6 +34,9 @@
             };
           llm-sandbox = writeNuBin "llm-sandbox" ''
             def --wrapped main [...args: string] {
+              if ($env.LLM_AGENT_STACK_BIN? | is-empty) {
+                $env.AGENT_SANDBOX_NONO_AGENTS = $env.AGENT_SANDBOX_NONO_AGENTS? | default --empty "opencode,claude"
+              }
               let stack = $env.LLM_AGENT_STACK_BIN? | default --empty "${lib.getExe llm-stack}"
               exec "${lib.getExe agent-sandbox-nono}" $stack ...$args
             }

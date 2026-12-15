@@ -1,11 +1,38 @@
 use std/assert
+use std/testing *
+use ./test-output.nu [styled print-summary]
 use ./agent-sandbox-nono.nu
-overlay use ./ip.nu
+use ./ip.nu *
 
-const launcher = path self | path dirname | path join agent-sandbox-nono.nu
+const suite = path self
+const launcher = $suite | path dirname | path join agent-sandbox-nono.nu
 
-# Exercise the public overlay commands independently of the launcher.
-def test-ip []: nothing -> nothing {
+# Give each test a private home, plugin directory and temporary storage.
+@before-each
+def --env setup [] {
+    let root = mktemp -d
+    $env.HOME = $root
+    $env.CLAUDE_CODE_TMPDIR = $root
+    $env.TMPDIR = $root | path join temp
+    mkdir $env.TMPDIR
+    $env.CLAUDE_CODE_PLUGIN_DIRS = $root
+    $env.AGENT_SANDBOX_NONO_DRY_RUN = "1"
+    $env.NU_LOG_LEVEL = "ERROR"
+    hide-env --ignore-errors AGENT_SANDBOX_NONO_AGENTS CODEX_HOME GEMINI_CLI_HOME
+    hide-env --ignore-errors PI_CODING_AGENT_DIR COPILOT_HOME GOOSE_PATH_ROOT CLAUDE_CONFIG_DIR
+    hide-env --ignore-errors XDG_CONFIG_HOME XDG_CACHE_HOME XDG_DATA_HOME XDG_STATE_HOME
+    {root: $root}
+}
+
+# Remove only the directory created by setup, even after a failed assertion.
+@after-each
+def teardown []: record -> nothing {
+    rm -r $in.root
+}
+
+# Exercise the public IP commands independently of the launcher.
+@test
+def test-ip [] {
     assert equal (parse-ip '192.0.2.1') '192.0.2.1'
     assert equal (parse-ip '127.1') '127.0.0.1'
     assert equal (parse-ip '0x7f000001') '127.0.0.1'
@@ -35,6 +62,10 @@ def test-ip []: nothing -> nothing {
 }
 
 # Run the real launcher and parse only the profile printed to stdout.
+@category testing
+@example "Inspect a preview without launching an agent" {
+    dry-run opencode ['--dry-run'] | get meta
+}
 def dry-run [
     cmd: string              # Agent name used to select the profile.
     flags: list<string> = [] # Sandbox flags before the executable.
@@ -45,7 +76,8 @@ def dry-run [
 }
 
 # Check invalid inputs and the distinction between local and remote gateways.
-def test-options []: nothing -> nothing {
+@test
+def test-options [] {
     [
         ['--options' '{}']
         ['--allowed-domains' '["bad"']
@@ -91,8 +123,12 @@ def test-options []: nothing -> nothing {
         '--deny-read' '/private:/other'
     ]
     assert equal $json $delimited
-    let native = agent-sandbox-nono --allowed-domains [api.example docs.example] --allow-write [/work /extra] --deny-read [/private /other] claude
-    assert equal ($native | from json) $json
+    # Nu caches ~ at startup. Compare the flag-dependent fields even when a
+    # runner sets HOME in a before-each hook after the process has started.
+    let native = agent-sandbox-nono --allowed-domains [api.example docs.example] --allow-write [/work /extra] --deny-read [/private /other] claude | from json
+    assert equal $native.network $json.network
+    assert equal $native.filesystem.deny $json.filesystem.deny
+    assert equal ($native.filesystem.allow | last 2) ["/work" "/extra"]
     let special = agent-sandbox-nono --allow-write ['/work/a,b:c'] --gateway-host localhost --gateway-port 8080 claude | from json
     assert ('/work/a,b:c' in $special.filesystem.allow)
     assert equal $special.network.open_port [8080]
@@ -101,14 +137,21 @@ def test-options []: nothing -> nothing {
 }
 
 # Inspect rendered CLI errors, including the source location selected by Nushell.
-def launch-error [flags: list<string>]: nothing -> string {
+@category testing
+@example "Inspect the error for a missing gateway port" {
+    launch-error ['--gateway-host' 'localhost']
+}
+def launch-error [
+    flags: list<string> # Invalid launcher options expected to produce a diagnostic.
+]: nothing -> string {
     let result = ^$nu.current-exe -n $launcher ...$flags claude | complete
     assert ($result.exit_code != 0) $"accepted ($flags | str join ' ')"
     $result.stderr | ansi strip
 }
 
 # Diagnostics should refer to the caller's arguments or files, not helper code.
-def test-diagnostics []: nothing -> nothing {
+@test
+def test-diagnostics [] {
     let gateway = launch-error ['--gateway-host' '' '--gateway-port' '0']
     assert str contains $gateway '<commandline>'
     assert str contains $gateway 'empty host'
@@ -123,7 +166,7 @@ def test-diagnostics []: nothing -> nothing {
     assert str contains $mixed 'item 2'
 
     let ip = try { parse-ip '::::' } catch {|err| $err.details }
-    assert str contains $ip.labels.0.location.file 'test.nu'
+    assert equal $ip.labels.0.location.file $suite
     assert str contains $ip.help 'IPv6'
 
     let plugin = $env.CLAUDE_CODE_PLUGIN_DIRS | path join broken-plugin
@@ -147,7 +190,8 @@ def test-diagnostics []: nothing -> nothing {
 }
 
 # Check agent-specific defaults, filesystem overrides and MCP host deduplication.
-def test-profiles []: nothing -> nothing {
+@test
+def test-profiles [] {
     let config = $env.HOME | path join .config opencode
     let cache = $env.HOME | path join .cache
     let target = $env.HOME | path join cache-target
@@ -175,7 +219,7 @@ def test-profiles []: nothing -> nothing {
         '--allow-write' '/work:/extra output'
         '--deny-read' '/private:/other private'
     ]
-    [opencode opencode2 llm-stack] | each {|cmd|
+    [opencode opencode2] | each {|cmd|
         let profile = dry-run $cmd $flags
         assert equal $profile.network.allow_domain [
             api.anthropic.com platform.claude.com docs.example api.example files.example
@@ -186,19 +230,61 @@ def test-profiles []: nothing -> nothing {
         assert ($config in $profile.filesystem.allow)
         assert (($config | path join opencode.jsonc) in $profile.filesystem.allow_file)
         assert ("https://opencode.ai" in $profile.open_urls.allow_origins)
-        assert ({name: "claude_code_macos", when: "macos"} not-in $profile.groups.include)
+        assert (($env.HOME | path join .claude) in $profile.filesystem.allow)
+        assert ({name: "claude_code_macos", when: "macos"} in $profile.groups.include)
     } | ignore
 }
 
+# Check profile detection, composition and CLI precedence over environment defaults.
+@test
+def test-agents [] {
+    let generic = dry-run unknown
+    assert equal (dry-run llm-stack) $generic
+    assert equal $generic.filesystem.allow_file []
+    assert equal $generic.open_urls.allow_origins []
+    assert equal ($generic.filesystem.allow | length) 1
+    assert equal ($generic.filesystem.allow.0 | path dirname) $env.TMPDIR
+    let home = $env.HOME
+    [
+        [cmd dir];
+        [codex .codex]
+        [gemini .gemini]
+        [pi .pi/agent]
+        [copilot .copilot]
+        [qwen .qwen]
+        [goose .local/share/goose]
+    ] | each {|row|
+        let fs = (dry-run $row.cmd).filesystem
+        assert (($home | path join $row.dir) in $fs.allow) $row.cmd
+        assert (($home | path join .claude) not-in $fs.allow)
+    } | ignore
+
+    let combined = dry-run /bin/opencode2
+    let single = dry-run opencode ['--agents' opencode]
+    assert (($home | path join .claude) not-in $single.filesystem.allow)
+    assert equal (dry-run opencode ['--agents' generic]) $generic
+    assert equal (dry-run wrapper ['--agents' 'opencode,claude,opencode']) $combined
+    assert str contains (launch-error ['--agents' 'claude,typo']) 'typo'
+    $env.AGENT_SANDBOX_NONO_AGENTS = '["opencode","claude"]'
+    assert equal (dry-run wrapper) $combined
+    assert equal (dry-run wrapper ['--agents' opencode]) $single
+    $env.AGENT_SANDBOX_NONO_AGENTS = 'goose,codex'
+    $env.CODEX_HOME = $home | path join custom-codex
+    let fs = (dry-run claude).filesystem
+    assert ($env.CODEX_HOME in $fs.allow)
+    assert (($home | path join .config goose) in $fs.allow)
+    assert (($home | path join .claude) not-in $fs.allow)
+}
+
 # Simulate a concurrent profile and use a stand-in for nono to check exit status.
-def test-cleanup [
-    root: path # Isolated home and temporary directory for the test process.
-]: nothing -> nothing {
+@test
+def test-cleanup [] {
+    let root = $env.HOME
     let tmp = $root | path join $"claude-(^id -u | str trim)"
     mkdir $tmp
     let sibling = $tmp | path join agent-sandbox-nono.other
     "other launch" | save $sibling
-    let preview = dry-run llm-stack
+    let preview = dry-run opencode
     assert ($sibling | path exists) "dry run removed another profile"
     assert equal (ls -a $tmp | get name) [$sibling]
 
@@ -214,7 +300,7 @@ def --wrapped main [...args] {
     ^chmod 700 $stub
     $env.PATH = $env.PATH | prepend $root
     $env.AGENT_SANDBOX_NONO_DRY_RUN = ""
-    assert equal (dry-run llm-stack ['--dry-run']) $preview
+    assert equal (dry-run opencode ['--dry-run']) $preview
     [
         [status editor visual expected_editor expected_visual];
         [0 "/bin/hx -v" "vim -R" "/bin/hx --log /dev/null -v" "vim -n -i NONE -R"]
@@ -224,7 +310,7 @@ def --wrapped main [...args] {
         $env.TEST_STATUS = $case.status | into string
         $env.EDITOR = $case.editor
         $env.VISUAL = $case.visual
-        let result = ^$nu.current-exe -n $launcher llm-stack "two words" | complete
+        let result = ^$nu.current-exe -n $launcher opencode "two words" | complete
         assert equal $result.exit_code $case.status $result.stderr
         assert equal ($result.stdout | from json) [
             "default" "two words" $case.expected_editor $case.expected_visual
@@ -240,20 +326,27 @@ def --wrapped main [...args] {
     nu -n pkgs/agent-sandbox-nono/test.nu
 }
 def main []: nothing -> nothing {
-    test-ip
-    let root = mktemp -d
-    try {
-        $env.CLAUDE_CODE_TMPDIR = $root
-        $env.CLAUDE_CODE_PLUGIN_DIRS = $root
-        $env.AGENT_SANDBOX_NONO_DRY_RUN = "1"
-        test-diagnostics
-        test-options
-        # Child processes pick up this home for ~ expansion at startup.
-        $env.HOME = $root
-        test-profiles
-        test-cleanup $root
-        print "Sandbox launcher tests passed"
-    } finally {
-        rm -r $root
+    cd ($suite | path dirname)
+    # std/testing ships the attributes, but not Nushell's repository runner.
+    let tests = scope commands | where {|cmd| 'test' in $cmd.attributes.name } | get name
+    if ($tests | is-empty) { error make {msg: "No tests discovered"} }
+    let failures = $tests | each {|name|
+        let context = setup
+        try {
+            # Start Nu with the isolated HOME so native and CLI paths agree.
+            let result = ^$nu.current-exe -n -c $"source test.nu\n($name)" | complete
+            if $result.exit_code == 0 {
+                print $"(styled green_bold PASS)  ($name)"
+            } else {
+                print $"(styled red_bold FAIL)  ($name)"
+                print -en $result.stderr
+                $name
+            }
+        } finally {
+            $context | teardown
+        }
     }
+    let failed = $failures | length
+    print-summary ($tests | length) $failed
+    if $failed > 0 { exit 1 }
 }
