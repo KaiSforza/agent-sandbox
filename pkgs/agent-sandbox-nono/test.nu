@@ -228,6 +228,12 @@ def test-profiles [] {
         assert ("/work" in $profile.filesystem.allow)
         assert ("/extra output" in $profile.filesystem.allow)
         assert ($config in $profile.filesystem.allow)
+        [nushell carapace] | each {|dir|
+            let path = $env.HOME | path join .config $dir
+            assert ($path in $profile.filesystem.read)
+            assert ($path not-in $profile.filesystem.allow)
+            assert ($path not-in $claude.filesystem.read)
+        } | ignore
         assert (($config | path join opencode.jsonc) in $profile.filesystem.allow_file)
         assert ("https://opencode.ai" in $profile.open_urls.allow_origins)
         assert (($env.HOME | path join .claude) in $profile.filesystem.allow)
@@ -242,7 +248,8 @@ def test-agents [] {
     assert equal (dry-run llm-stack) $generic
     assert equal $generic.filesystem.allow_file []
     assert equal $generic.open_urls.allow_origins []
-    assert equal ($generic.filesystem.allow | length) 1
+    let devices = if $nu.os-info.name == "linux" { ["/dev/ptmx"] } else { [] }
+    assert equal ($generic.filesystem.allow | skip 1) $devices
     assert equal ($generic.filesystem.allow.0 | path dirname) $env.TMPDIR
     let home = $env.HOME
     [

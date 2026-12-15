@@ -183,9 +183,11 @@ export def build-filesystem [
     let keychains = if 'claude' in $agent.names {
         [{path: ('~/Library/Keychains' | path expand --no-symlink), when: "macos"}]
     } else { [] }
+    # Linux terminals open the PTY multiplexer for reading and writing.
+    let devices = if $nu.os-info.name == "linux" { ["/dev/ptmx"] } else { [] }
     let fs = {
-        allow: ($agent.dirs ++ [$tmp] ++ $keychains ++ $allow_write | uniq)
-        read: ["/nix/store"]
+        allow: ($agent.dirs ++ [$tmp] ++ $devices ++ $keychains ++ $allow_write | uniq)
+        read: (["/nix/store"] ++ $agent.read)
         allow_file: $agent.files
         bypass_protection: $keychains
     }

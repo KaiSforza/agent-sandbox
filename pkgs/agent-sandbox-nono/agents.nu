@@ -29,6 +29,7 @@ export def agent-profile [
             ]
         }
         opencode: {
+            read: [($config | path join nushell) ($config | path join carapace)]
             dirs: [
                 $oc
                 ($data | path join opencode)
@@ -84,11 +85,12 @@ export def agent-profile [
         }
         $registry | get $name
     }
-    let fields = [dirs files groups domains origins] | each {|key|
+    let fields = [dirs files read groups domains origins] | each {|key|
         let values = $profiles | each {|p| $p | get -o $key | default [] } | flatten | uniq
         {key: $key, value: $values}
     } | transpose -r -d
     $fields | insert names $names
+        | update read {|p| $p.read | path expand --no-symlink | uniq }
         | update dirs {|p| $p.dirs | path expand --no-symlink | uniq }
         | update files {|p| $p.files | path expand --no-symlink | uniq }
 }

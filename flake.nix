@@ -31,9 +31,53 @@
             inherit (inputs'.agent-pkgs.lib) mkAgentStack;
             inherit writeNuBin agent-sandbox-nono;
           };
+          # Interactive terminals read SHELL independently of the project config.
+          terminalShell = writeNuBin "nu" ''
+            def --wrapped main [...args: string] {
+              let history = $env.PWD | path join .agent-stacks history
+              mkdir $history
+              # Keep history untracked even in projects without our .gitignore.
+              let ignore = $history | path join .gitignore
+              if not ($ignore | path exists) { '*' | save $ignore }
+
+              # --config-home also moves startup files. Keep the user's originals.
+              mut startup = []
+              if ($args | is-empty) {
+                if ($nu.env-path | path exists) { $startup ++= ['--env-config' $nu.env-path] }
+                if ($nu.config-path | path exists) { $startup ++= ['--config' $nu.config-path] }
+              }
+              exec "${lib.getExe pkgs.nushell}" --config-home $history ...$startup ...$args
+            }
+          '';
+          # OpenCode 2.5.1 extracts an unpatched PTY daemon at runtime on Linux.
+          opencode2 = inputs'.agent-pkgs.packages.opencode2.overrideAttrs (old:
+            let
+              arch = if pkgs.stdenv.hostPlatform.isAarch64 then "arm64" else "x64";
+              name = "pty-linux-${arch}-gnu";
+              pty = pkgs.fetchurl {
+                url = "https://registry.npmjs.org/@opencode/${name}/-/${name}-0.6.0.tgz";
+                hash = {
+                  x64 = "sha512-OdeuIfAzBM78DNTBoqcwoDanmlokHg+/wPIIB38QbvTms1mNlbUZhILBOw7ra9EwUfSOy6jfcUlrBFLMKj1aOA==";
+                  arm64 = "sha512-XMLczimkpuY1fYxn1UmybhbRt7bvDL33qY3NcJq0xE3mNhFTT75SEneduG+3i56+WmIa2QXLrbvubvOWk/u9CQ==";
+                }.${arch};
+              };
+              linux = pkgs.stdenv.hostPlatform.isLinux;
+            in {
+              # Install before the package's auto-formatelf hook runs.
+              postInstall = (old.postInstall or "") + lib.optionalString linux ''
+                mkdir -p $out/libexec
+                tar -xzf ${pty} -C $out/libexec --strip-components=2 package/bin/opencode-pty
+                chmod +x $out/libexec/opencode-pty
+              '';
+              postFixup = (old.postFixup or "") + ''
+                wrapProgram $out/bin/opencode2 \
+                  --set SHELL ${lib.getExe terminalShell} \
+                  ${lib.optionalString linux "--set-default OPENCODE_PTY_BIN $out/libexec/opencode-pty"}
+              '';
+            });
           llm-stack = mkAgentSandbox {
             name = "llm-stack";
-            harness = inputs'.agent-pkgs.packages.opencode2;
+            harness = opencode2;
             plugins = with inputs'.agent-pkgs.packages; [
               agent-plugin-caveman
               agent-plugin-superpowers
@@ -55,8 +99,9 @@
             pkgs.writeTextFile {
               name = ".mcp.json";
               text = builtins.toJSON {
-                "$schema" = "https://opencode.ai/config.json";
-                mcp.servers = {
+                  "$schema" = "https://opencode.ai/config.json";
+                  shell = lib.getExe terminalShell;
+                  mcp.servers = {
                   nushell = {
                     type = "local";
                     command = [ (lib.getExe pkgs.nushell) "--mcp" ];
